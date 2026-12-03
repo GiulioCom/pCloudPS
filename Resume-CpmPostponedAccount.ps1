@@ -23,6 +23,9 @@
     Validated with -LiteralPath to prevent character injection or wildcard expansion issues 
     with paths containing parentheses or square brackets.
 
+.PARAMETER AccountUserName
+    The account name user, used by the script to easily extract the hostname from the CPM log
+
 .PARAMETER Log
     Switch parameter. When present, enables structured audit output to an external log file.
 
@@ -31,7 +34,7 @@
     Defaults to the current working directory. Validated for directory path existence.
 
 .EXAMPLE
-    PS C:\> .\Resume-CpmPostponedAccount.ps1 -Username 'abcss@corp' -SubDomain 'acme-corp' -CpmLogPath 'C:\CPM\Logs\pm_error.log' -Log
+    PS C:\> .\Resume-CpmPostponedAccount.ps1 -Username 'abcss@corp' -SubDomain 'acme-corp' -CpmLogPath 'C:\CPM\Logs\pm_error.log' -AccountUserName 'Administrator' -Log
 #>
 param (
     [Parameter(Mandatory=$true, HelpMessage = "Privilege Cloud API username.")]
@@ -52,6 +55,10 @@ param (
         $true
     })]
     [string]$CpmLogPath,
+
+    [Parameter(Mandatory = $true, HelpMessage = "Account UserName")]
+    [ValidateNotNullOrEmpty()]
+    $AccountUserName,
 
     [Parameter(HelpMessage = "Enable logging to file")]
     [switch]$Log,
@@ -126,6 +133,58 @@ function Write-Box {
     Write-Log $horizontalLine @textProp
     Write-Log $centeredText   @textProp
     Write-Log $horizontalLine @textProp
+}
+
+<#
+.SYNOPSIS
+    Logs structured and fallback error details from a failed Invoke-RestMethod ErrorRecord.
+
+.DESCRIPTION
+    Inspects an ErrorRecord caught around Invoke-RestMethod, attempts to parse
+    ErrorRecord.ErrorDetails.Message as JSON for ErrorCode and ErrorMessage fields,
+    and falls back to the raw ErrorDetails message if the payload is not JSON.
+
+.PARAMETER ErrorRecord
+    The ErrorRecord object ($_) captured inside a catch block.
+
+.INPUTS
+    System.Management.Automation.ErrorRecord
+
+.OUTPUTS
+    None (writes error details via Write-Log).
+
+.NOTES
+    Author: ps-tutor
+    Focus: Reusable REST API error extraction and safe JSON parsing.
+#>
+function Write-RestApiErrorDetail {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNull()]
+        [System.Management.Automation.ErrorRecord]$ErrorRecord
+    )
+
+    $ErrorActionPreference = 'Stop'
+
+    $rawMessage = $ErrorRecord.ErrorDetails.Message
+    if ([string]::IsNullOrWhiteSpace($rawMessage)) {
+        return
+    }
+
+    try {
+        # Parse ErrorDetails.Message (the JSON string), not the ErrorDetails wrapper object.
+        $parsedDetails = $rawMessage | ConvertFrom-Json
+        if ($null -ne $parsedDetails.ErrorCode -or $null -ne $parsedDetails.ErrorMessage) {
+            Write-Log "Further Details: '$($parsedDetails.ErrorCode)' - '$($parsedDetails.ErrorMessage)'." ERROR
+            return
+        }
+    }
+    catch {
+        # Non-JSON error bodies (such as proxy HTML or plain text) fall through to raw logging.
+    }
+
+    Write-Log "Further Details (raw): '$rawMessage'." ERROR
 }
 
 function Connect-Identity {
@@ -337,71 +396,34 @@ function Get-Accounts {
     }
 }
 
-function Resume-IdiraAccount {
+function Get-HostnameFromObjectName {
+    [CmdletBinding()]
+    [OutputType([string])]
     param (
         [Parameter(Mandatory = $true)]
         [ValidateNotNullOrEmpty()]
-        [ValidateScript({ $_.Scheme -eq 'https' })]
-        [System.Uri]$Uri,
+        [string]$ObjectName,
 
-        [Parameter(Mandatory=$true)]
+        [Parameter(Mandatory = $true)]
         [ValidateNotNullOrEmpty()]
-        [hashtable]$Headers,
-
-        [Parameter(Mandatory=$true)]
-        [ValidateNotNullOrEmpty()]
-        [string]$Safe,
-
-        [Parameter(Mandatory=$true)]
-        [ValidateNotNullOrEmpty()]
-        [string]$Object
-
+        [string]$UserName
     )
-    
-    $SearchAccountPattern = "(?:^.*-|^[^-]+-)(?<Target>.+)-SHSAdmin$"
 
-    $enAccountBody = ConvertTo-Json -InputObject (,@{
-        op    = "replace"
-        path  = "/secretManagement/automaticManagementEnabled"
-        value = $true
-    }) -Compress
-    
-    $EndpointAddress = $null
+    $ErrorActionPreference = 'Stop'
 
-    if ($Object -match $SearchAccountPattern) {
-        $EndpointAddress = $Matches['Target']
-    } else {
-        Write-Log "Objcat name '$Object' can't extract address using regex '$SearchAccountPattern'."
-        return
-    }
-    
-    $accounts = Get-Accounts -rootURI $Uri -headers $Headers -filter "safeName eq $Safe" -Search "$EndpointAddress"
+    $escapedUserName = [regex]::Escape($UserName.Trim())
+    $trimmedObjectName = $ObjectName.Trim()
+    $searchAccountPattern = "(?:^.*-|^[^-]+-)(?<Target>.+)-$escapedUserName(?:-\d+)?$"
 
-    if ($accounts.value.count -ne 1) {
-        Write-Log "Found $($accounts.value.count) accounts, can't proceed with 0 or multiple account" WARN
-        return
+    $match = [System.Text.RegularExpressions.Regex]::Match($trimmedObjectName, $searchAccountPattern)
+    if (-not $match.Success) {
+        throw [System.FormatException]::new(
+            "Failed to extract hostname from ObjectName '$trimmedObjectName'. Cannot extract hostname using pattern '$searchAccountPattern'."
+        )
     }
 
-    foreach ($account in $accounts.value) {
-        if ($account.secretManagement.automaticManagementEnabled -eq $false){
-        # Resume the account
-            try {
-                $ResumeUri = [System.Uri]::new($Uri, "API/Accounts/$($account.id)")
-                $result = Invoke-RestMethod -Uri $ResumeUri -Method Patch -Headers $Headers -Body $enAccountBody
-                Write-Log "Account '$($result.name)' successfully modified by '$($result.lastModifiedBy)'." INFO
-            }
-            catch {
-                Write-Log "Failed to resume the account '$($account.name)' - '$($account.Id)'. Details: $($_.Exception.Message)" ERROR
-                if ($_.ErrorDetails.Message) {
-                    $ErrorDetails = Convertfrom-Json $_.ErrorDetails -ErrorAction SilentlyContinue
-                    Write-Log "Further Details: '$($ErrorDetails.ErrorCode)' - '$($ErrorDetails.ErrorMessage)'." ERROR
-                }
-            }
-        } else {
-            Write-Log "Account '$($account.name)' is Active, Resume not needed." WARN
-        }
+    return $match.Groups['Target'].Value
 
-    }
 }
 
 $ResolvedPath = (Resolve-Path -LiteralPath $CpmLogPath).ProviderPath
@@ -421,7 +443,7 @@ if ($script:EnableLogging) {
     }
 
     # Ensure the log folder exists
-if (-not (Test-Path -Path $LogFolder -PathType Container)) {
+    if (-not (Test-Path -Path $LogFolder -PathType Container)) {
         [void](New-Item -Path $LogFolder -ItemType Directory -Force)
     }
 
@@ -443,21 +465,27 @@ Write-Host "Authenticating to $($pCloudBase.AbsoluteUri)..." -ForegroundColor Gr
 
 $Password = Read-Host "Enter Password for $Username" -AsSecureString
 
-$auth = Connect-Identity -subDomain $subDomain -userName $Username -password $Password
+$AuthResponse = Connect-Identity -subDomain $subDomain -userName $Username -password $Password
 
 $Password.Dispose()
 $Password = $null
 
 $PvwaUri = [System.Uri]::new($pCloudBase, "PasswordVault/")
 
-$Headers = @{
-    "Authorization" = "$($auth.token_type) $($auth.access_token)"
-    "Content-Type"  = "application/json"
-}
+$pCloudSession = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+$pCloudSession.MaximumRedirection = 0
+$pCloudSession.Headers['Authorization'] = "$($authResponse.token_type) $($authResponse.access_token)"
+$pCloudSession.Headers['Accept']        = 'application/json'
 
-$auth = $null
+$authResponse = $null
 
 # End of Auth and clean sensitive data
+
+$enAccountBody = ConvertTo-Json -InputObject (,@{
+    op    = "replace"
+    path  = "/secretManagement/automaticManagementEnabled"
+    value = $true
+}) -Compress
 
 $Pattern = 'CACPM725I[^(]*\(Safe:\s*(?<Safe>[^,]+),\s*Folder:\s*[^,]+,\s*Object:\s*(?<Object>[^)]+)\)\s+failed\b'
 
@@ -471,8 +499,55 @@ switch -Regex -File $ResolvedPath {
 
         # HashSet.Add returns $false if the key already exists
         if ($SeenPairs.Add($DeduplicationKey)) {
+            Write-Log "Processing '$Object' from Safe '$Safe'..." INFO
+            
+            try {
+                $Hostname = Get-HostnameFromObjectName -ObjectName $Object -UserName $AccountUserName
+            }
+            catch {
+                Write-Log "$($_.Exception.Message)" ERROR
+                continue
+            }
+
+            Write-Log "Searching for Address '$Hostname' in Safe '$Safe'..." INFO
+
+            try {
+                $builder = [System.UriBuilder]::new("${PvwaUri}API/Accounts")
+                $builder.Query = "search=$Hostname&filter=safeName eq $Safe"
+
+                $Accounts = Invoke-RestMethod -Uri $builder.Uri -Method Get -WebSession $pCloudSession
+            }
+            catch {
+                Write-Log "$($_.Exception.Message)" ERROR
+                Write-Log "Failed to get account name '$Object'. Details: $($_.Exception.Message)" ERROR
+                Write-RestApiErrorDetail -ErrorRecord $_    
+                
+                continue
+            }
+
+            if ($Accounts.count -ne 1) {
+                Write-Log "Found $($Accounts.count) accounts, can't proceed with 0 or multiple account." WARN
+                continue
+            }
+
             Write-Log "Resuming '$Object' from Safe '$Safe'" INFO
-            Resume-IdiraAccount -Uri $PvwaUri -Headers $Headers -Safe $Safe -Object $Object
+
+            foreach ($account in $accounts.value) {
+                if ($account.secretManagement.automaticManagementEnabled -eq $false) {
+                    # Resume the account
+                    try {
+                        $ResumeUri = [System.Uri]::new($PvwaUri, "API/Accounts/$($account.id)")
+                        $ResumeResult = Invoke-RestMethod -Uri $ResumeUri -Method Patch -WebSession $pCloudSession -Body $enAccountBody
+                        Write-Log "Account '$($ResumeResult.name)' successfully modified by '$($ResumeResult.lastModifiedBy)'." INFO
+                    }
+                    catch {
+                        Write-Log "Failed to resume the account name '$($account.name)' (Account ID: '$($account.Id)'). Details: $($_.Exception.Message)" ERROR
+                        Write-RestApiErrorDetail -ErrorRecord $_
+                    }
+                } else {
+                    Write-Log "Account '$($account.name)' is Active, Resume not needed." WARN
+                }
+            }            
         }
     }
 }
