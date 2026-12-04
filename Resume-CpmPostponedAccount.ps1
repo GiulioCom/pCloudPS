@@ -36,6 +36,7 @@
 .EXAMPLE
     PS C:\> .\Resume-CpmPostponedAccount.ps1 -Username 'abcss@corp' -SubDomain 'acme-corp' -CpmLogPath 'C:\CPM\Logs\pm_error.log' -AccountUserName 'Administrator' -Log
 #>
+[CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param (
     [Parameter(Mandatory=$true, HelpMessage = "Privilege Cloud API username.")]
     [ValidateNotNullOrEmpty()]
@@ -530,22 +531,28 @@ switch -Regex -File $ResolvedPath {
                 continue
             }
 
-            Write-Log "Resuming '$Object' from Safe '$Safe'" INFO
+            #Write-Log "Resuming '$Object' from Safe '$Safe'" INFO
 
             foreach ($account in $accounts.value) {
-                if ($account.secretManagement.automaticManagementEnabled -eq $false) {
+                $AccountName = $account.name
+                $AccountId = $account.id
+                $AutomaticManagementEnabled = $account.secretManagement.automaticManagementEnabled
+                                
+                if ($AutomaticManagementEnabled -eq $false) {
                     # Resume the account
-                    try {
-                        $ResumeUri = [System.Uri]::new($PvwaUri, "API/Accounts/$($account.id)")
-                        $ResumeResult = Invoke-RestMethod -Uri $ResumeUri -Method Patch -WebSession $pCloudSession -Body $enAccountBody
-                        Write-Log "Account '$($ResumeResult.name)' successfully modified by '$($ResumeResult.lastModifiedBy)'." INFO
-                    }
-                    catch {
-                        Write-Log "Failed to resume the account name '$($account.name)' (Account ID: '$($account.Id)'). Details: $($_.Exception.Message)" ERROR
-                        Write-RestApiErrorDetail -ErrorRecord $_
+                    if ($PSCmdlet.ShouldProcess("Account '$AccountName' ('$AccountId') in Safe '$Safe'", 'RESUME')) {
+                        try {
+                            $ResumeUri = [System.Uri]::new($PvwaUri, "API/Accounts/$AccountId)")
+                            $ResumeResult = Invoke-RestMethod -Uri $ResumeUri -Method Patch -WebSession $pCloudSession -Body $enAccountBody
+                            Write-Log "Account '$($ResumeResult.name)' successfully resumed." INFO
+                        }
+                        catch {
+                            Write-Log "Failed to resume the account name '$AccountName' (Account ID: '$AccountId'). Details: $($_.Exception.Message)" ERROR
+                            Write-RestApiErrorDetail -ErrorRecord $_
+                        }
                     }
                 } else {
-                    Write-Log "Account '$($account.name)' is Active, Resume not needed." WARN
+                    Write-Log "Account '$AccountName' is Active, Resume not needed." WARN
                 }
             }            
         }
