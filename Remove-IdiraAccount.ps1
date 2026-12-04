@@ -166,6 +166,57 @@ function Write-Box {
     Write-Log $horizontalLine @textProp
 }
 
+function Write-RestApiErrorDetail {
+<#
+.SYNOPSIS
+    Logs structured and fallback error details from a failed Invoke-RestMethod ErrorRecord.
+
+.DESCRIPTION
+    Inspects an ErrorRecord caught around Invoke-RestMethod, attempts to parse
+    ErrorRecord.ErrorDetails.Message as JSON for ErrorCode and ErrorMessage fields,
+    and falls back to the raw ErrorDetails message if the payload is not JSON.
+
+.PARAMETER ErrorRecord
+    The ErrorRecord object ($_) captured inside a catch block.
+
+.INPUTS
+    System.Management.Automation.ErrorRecord
+
+.OUTPUTS
+    None (writes error details via Write-Log).
+
+.NOTES
+    Author: ps-tutor
+    Focus: Reusable REST API error extraction and safe JSON parsing.
+#>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNull()]
+        [System.Management.Automation.ErrorRecord]$ErrorRecord
+    )
+
+    $ErrorActionPreference = 'Stop'
+
+    $rawMessage = $ErrorRecord.ErrorDetails.Message
+    if ([string]::IsNullOrWhiteSpace($rawMessage)) {
+        return
+    }
+
+    try {
+        # Parse ErrorDetails.Message (the JSON string), not the ErrorDetails wrapper object.
+        $parsedDetails = $rawMessage | ConvertFrom-Json
+        if ($null -ne $parsedDetails.ErrorCode -or $null -ne $parsedDetails.ErrorMessage) {
+            Write-Log "Further Details: '$($parsedDetails.ErrorCode)' - '$($parsedDetails.ErrorMessage)'." ERROR
+            return
+        }
+    }
+    catch {
+        # Non-JSON error bodies (such as proxy HTML or plain text) fall through to raw logging.
+    }
+
+    Write-Log "Further Details (raw): '$rawMessage'." ERROR
+}
 function Connect-Identity {
     <#
     .SYNOPSIS
@@ -253,18 +304,21 @@ $authResponse = $null
 Write-Log "Processing file '$CsvFilePath'..." INFO
 
 Import-Csv -LiteralPath $CsvFilePath | ForEach-Object {
-    $AccountName = $_.name
-    $AccountId = $_.id.trim()
-    $SafeName = $_.SafeName
+    $Name = $_.name
+    $Id   = $_.id
+    $Name = $_.SafeName
 
-    $DeleteUri = [System.Uri]::new($PvwaUri, "API/Accounts/$AccountID")
+    $DeleteUri = [System.Uri]::new($PvwaUri, "API/Accounts/$Id")
  
-    if ($PSCmdlet.ShouldProcess("Account '$AccountName' ('$AccountId') in Safe '$SafeName'", 'DELETE')) {
+    if ($PSCmdlet.ShouldProcess("Account '$Name' (Address: '$Address' - ID: '$Id') from Safe '$Safe'", 'DELETE')) {
         try {
-            Invoke-RestMethod -Uri $DeleteUri -Method Delete -WebSession $pCloudSession
-            Write-Log "Deleted Account: $AccountId from Safe: $SafeName" INFO
+            Invoke-RestMethod -Uri $DeleteUri -Method Delete -WebSession $pCloudSession               
+            Write-Log "Deleted Account: $Name (Address: '$Address' - ID: '$Id') from Safe: $Safe" INFO
         } catch {
-            Write-Log "Failed to delete Account: $AccountId from Safe: $SafeName - $_" WARN
+            Write-Log "Failed Account: $Name (Address: '$Address' - ID: '$Id') from Safe: $Safe"
+            Write-RestApiErrorDetail -ErrorRecord $_
         }
-    }
+    } else {
+        Write-Log "[DRYRUN] Account not Deleted: $Name (Address: '$Address' - ID: '$Id') from Safe: $Safe" INFO
+    }     
 }
