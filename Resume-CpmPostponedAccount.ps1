@@ -136,6 +136,7 @@ function Write-Box {
     Write-Log $horizontalLine @textProp
 }
 
+function Write-RestApiErrorDetail {
 <#
 .SYNOPSIS
     Logs structured and fallback error details from a failed Invoke-RestMethod ErrorRecord.
@@ -158,7 +159,6 @@ function Write-Box {
     Author: ps-tutor
     Focus: Reusable REST API error extraction and safe JSON parsing.
 #>
-function Write-RestApiErrorDetail {
     [CmdletBinding()]
     param (
         [Parameter(Mandatory = $true)]
@@ -531,28 +531,30 @@ switch -Regex -File $ResolvedPath {
                 continue
             }
 
-            #Write-Log "Resuming '$Object' from Safe '$Safe'" INFO
+            Write-Log "Resuming '$Object' from Safe '$Safe'" INFO
 
             foreach ($account in $accounts.value) {
-                $AccountName = $account.name
-                $AccountId = $account.id
+                $Name = $account.name
+                $Id = $account.id
                 $AutomaticManagementEnabled = $account.secretManagement.automaticManagementEnabled
                                 
                 if ($AutomaticManagementEnabled -eq $false) {
                     # Resume the account
-                    if ($PSCmdlet.ShouldProcess("Account '$AccountName' ('$AccountId') in Safe '$Safe'", 'RESUME')) {
+                    if ($PSCmdlet.ShouldProcess("Account '$Name' (Address: '$Address' - ID: '$Id') from Safe '$Safe'", 'RESUME')) {
                         try {
                             $ResumeUri = [System.Uri]::new($PvwaUri, "API/Accounts/$AccountId)")
                             $ResumeResult = Invoke-RestMethod -Uri $ResumeUri -Method Patch -WebSession $pCloudSession -Body $enAccountBody
-                            Write-Log "Account '$($ResumeResult.name)' successfully resumed." INFO
+                            Write-Log "Resumed Account '$($ResumeResult.name)'." INFO
                         }
                         catch {
-                            Write-Log "Failed to resume the account name '$AccountName' (Account ID: '$AccountId'). Details: $($_.Exception.Message)" ERROR
+                            Write-Log "Failed Resume Account: $Name from Safe: $Safe" ERROR
                             Write-RestApiErrorDetail -ErrorRecord $_
                         }
-                    }
+                    } else {
+                        Write-Log "[DRYRUN] Account not Resumed: $Name from Safe: $Safe" INFO
+                    }   
                 } else {
-                    Write-Log "Account '$AccountName' is Active, Resume not needed." WARN
+                    Write-Log "Account '$Name' is Active, Resume not needed." WARN
                 }
             }            
         }
