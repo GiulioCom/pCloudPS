@@ -308,6 +308,8 @@ Import-Csv -LiteralPath $CsvFilePath | ForEach-Object {
     $Id   = $_.id
     $Name = $_.SafeName
 
+    Write-Log "Deleting Account '$Name' (Address: '$Address' - ID: '$Id') from Safe '$Safe'" WARN
+   
     $DeleteUri = [System.Uri]::new($PvwaUri, "API/Accounts/$Id")
  
     if ($PSCmdlet.ShouldProcess("Account '$Name' (Address: '$Address' - ID: '$Id') from Safe '$Safe'", 'DELETE')) {
